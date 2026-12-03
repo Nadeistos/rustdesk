@@ -16,7 +16,7 @@ on:
           - technicien
         default: client
       build:
-        description: "Build number (1-99) on top of the RustDesk version: 1.5.3 + 2 gives 1.5.302. Raise it for every release."
+        description: "Build number (1-9) on top of the RustDesk version: 1.5.3 + 2 gives 1.5.3-2. Raise it for every release."
         type: string
         default: "1"
       publish:
@@ -100,12 +100,16 @@ jobs:
           BUILD_NUMBER: ${{ inputs.build }}
         run: |
           base=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]{1,2}$ ]] || [ "$BUILD_NUMBER" -lt 1 ]; then
-            echo "::error::build must be a number from 1 to 99"
+          if ! [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Cargo.toml version '$base' is not a plain x.y.z version"
             exit 1
           fi
-          IFS=. read -r major minor patch <<< "$base"
-          version="$major.$minor.$((patch * 100 + BUILD_NUMBER))"
+          # One digit only: 1.5.3-10 would compare equal to 1.5.4.
+          if ! [[ "$BUILD_NUMBER" =~ ^[1-9]$ ]]; then
+            echo "::error::build must be a number from 1 to 9"
+            exit 1
+          fi
+          version="$base-$BUILD_NUMBER"
           sed -i "0,/^version = \"$base\"/s//version = \"$version\"/" Cargo.toml
           sed -i "/^name = \"rustdesk\"\r\?$/{n;s/^version = \"$base\"/version = \"$version\"/}" Cargo.lock
           grep -m1 '^version' Cargo.toml
@@ -220,7 +224,7 @@ jobs:
       - name: Build msi
         run: |
           pushd ./res/msi
-          python preprocess.py --arp -d ../../rustdesk --app-name $env:MSI_APP_NAME
+          python preprocess.py --arp -d ../../rustdesk --app-name $env:MSI_APP_NAME -v $env:VERSION
           nuget restore msi.sln
           msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
           $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
@@ -283,7 +287,7 @@ jobs:
           printf '{"schema_version":1,"algorithm":"ed25519","key_id":"custom-build-update","signature":"%s"}' \
             "$(base64 -w0 "$RUNNER_TEMP/sig.bin")" > "$meta.sig"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --title "${APP_NAME:-RustDesk} $tag" \
+            gh release create "$tag" --target "$GITHUB_SHA" --latest --title "${APP_NAME:-RustDesk} $tag" \
               --notes "Build $tag. Installed PCs update automatically." \
               || gh release view "$tag" >/dev/null
           fi

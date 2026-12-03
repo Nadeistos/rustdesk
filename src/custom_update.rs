@@ -37,6 +37,25 @@ pub(crate) fn channel() -> &'static str {
         .unwrap_or(DEFAULT_CHANNEL)
 }
 
+/// Version of a custom release tag: the RustDesk version the build is based on, then an
+/// optional build number, e.g. `1.5.3-2`. `get_version_number` leaves room for one digit:
+/// `1.5.3-10` would compare equal to `1.5.4`.
+pub(crate) fn version_from_release_id(release_id: &str) -> Option<&str> {
+    let (base, build) = match release_id.split_once('-') {
+        Some((base, build)) => (base, Some(build)),
+        None => (release_id, None),
+    };
+    let segments = base.split('.').collect::<Vec<_>>();
+    let base_is_valid = segments.len() == 3
+        && segments.iter().all(|segment| {
+            !segment.is_empty()
+                && segment.bytes().all(|b| b.is_ascii_digit())
+                && segment.parse::<u16>().is_ok()
+        });
+    let build_is_valid = build.map_or(true, |build| matches!(build.as_bytes(), [b'1'..=b'9']));
+    (base_is_valid && build_is_valid).then_some(release_id)
+}
+
 pub(crate) fn metadata_file_name() -> String {
     if repo().is_some() {
         format!("rustdesk-update-{}.json", channel())
@@ -46,7 +65,7 @@ pub(crate) fn metadata_file_name() -> String {
 }
 
 /// Release page URL of the latest published release, e.g.
-/// `https://github.com/owner/name/releases/tag/1.5.301`.
+/// `https://github.com/owner/name/releases/tag/1.5.3-2`.
 pub(crate) async fn latest_release_page_url(repo: &str) -> ResultType<String> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let client = crate::hbbs_http::create_http_client_async(
@@ -70,4 +89,33 @@ pub(crate) async fn latest_release_page_url(repo: &str) -> ResultType<String> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| anyhow!("Latest release has no html_url"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hbb_common::get_version_number;
+
+    #[test]
+    fn release_ids_carry_one_build_digit() {
+        for release_id in ["1.5.3", "1.5.3-1", "1.5.3-9", "1.10.0-2"] {
+            assert_eq!(version_from_release_id(release_id), Some(release_id));
+        }
+        for release_id in [
+            "1.5.3-0", "1.5.3-10", "1.5.3-", "1.5.3-a", "1.5.3-1-2", "1.5-1", "1.5.3.1",
+            "v1.5.3-1", "1.5.301x", "1..3-1", "1.5.70000-1", "",
+        ] {
+            assert_eq!(version_from_release_id(release_id), None, "{release_id}");
+        }
+    }
+
+    #[test]
+    fn builds_sort_between_rustdesk_versions() {
+        let n = get_version_number;
+        assert!(n("1.5.3") < n("1.5.3-1"));
+        assert!(n("1.5.3-1") < n("1.5.3-2"));
+        assert!(n("1.5.3-9") < n("1.5.4"));
+        assert!(n("1.5.4") < n("1.5.4-1"));
+        assert!(n("1.5.99-9") < n("1.6.0-1"));
+    }
 }

@@ -1134,6 +1134,12 @@ pub(crate) fn url_has_explicit_port(raw_url: &str) -> bool {
 }
 
 pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<String> {
+    if crate::custom_update::repo().is_some() {
+        return match crate::custom_update::version_from_release_id(release_id) {
+            Some(version) if get_version_number(version) > 0 => Ok(version.to_owned()),
+            _ => bail!("Release id is not a custom build version: {}", release_id),
+        };
+    }
     let display_version = release_id.strip_prefix('v').unwrap_or(release_id);
     let segments = display_version.split('.').collect::<Vec<_>>();
     if segments.len() != 3
