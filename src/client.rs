@@ -4762,8 +4762,20 @@ pub async fn handle_hash(
         return true;
     }
 
-    if password.is_empty() && !request_approval {
-        if let Some(signature) = crate::technician::login_signature(&hash) {
+    // Only for a peer whose ID the built-in rendezvous server vouched for: over an unsecured
+    // connection, or through a server named in the address, anyone can claim any ID.
+    if password.is_empty() && !request_approval && peer.is_secured() {
+        let technician_peer_id = {
+            let lc = lc.read().unwrap();
+            if lc.other_server.is_none() {
+                Some(lc.id.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(signature) = technician_peer_id
+            .and_then(|peer_id| crate::technician::login_signature(&peer_id, &hash))
+        {
             if let Err(error) = send_login(
                 lc.clone(),
                 String::new(),
