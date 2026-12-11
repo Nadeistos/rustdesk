@@ -130,6 +130,27 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      # flutter-action 2.12.0 extracts the SDK with `unzip`, which the windows-2022 image no
+      # longer has (image 20261207): without it the step still passes and leaves no Flutter.
+      - name: Provide unzip for flutter-action
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null; then exit 0; fi
+          shim="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$shim"
+          cat > "$shim/unzip" <<'EOF'
+          #!/usr/bin/env bash
+          # Only the call setup.sh makes: unzip -q -o <archive> -d <dir>
+          if [ "$#" -ne 5 ] || [ "$1 $2 $4" != "-q -o -d" ]; then
+            echo "unzip shim: unsupported arguments: $*" >&2
+            exit 2
+          fi
+          sevenzip=$(command -v 7z || echo "/c/Program Files/7-Zip/7z.exe")
+          exec "$sevenzip" x -y -bso0 -bsp0 -o"$5" "$3"
+          EOF
+          chmod +x "$shim/unzip"
+          echo "$shim" >> "$GITHUB_PATH"
+
       - name: Install flutter
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
         with:
