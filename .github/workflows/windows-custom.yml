@@ -276,6 +276,37 @@ jobs:
           exe="$OUT_NAME-$VERSION-x86_64.exe"
           msi="$OUT_NAME-$VERSION-x86_64.msi"
           meta="rustdesk-update-$EDITION.json"
+          # Installed PCs take any signed release newer than theirs: never publish below the
+          # latest release, nor over an edition already published under this number.
+          if ! latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1); then
+            if ! grep -q "HTTP 404" <<<"$latest"; then
+              echo "::error::Cannot read the latest release: $latest"
+              exit 1
+            fi
+            latest=""
+          fi
+          if [ -n "$latest" ] && [ "$latest" != "$tag" ]; then
+            python - "$tag" "$latest" <<'EOF'
+          import sys
+          def number(v):
+              # hbb_common::get_version_number
+              base, _, build = v.partition("-")
+              n = last = 0
+              for x in base.split("."):
+                  last = int(x) if x.isdigit() else 0
+                  n = n * 1000 + last
+              n += last * 9
+              return n + (int(build) if build.isdigit() else 0)
+          tag, latest = sys.argv[1:]
+          if number(tag) <= number(latest):
+              sys.exit(f"::error::{tag} is not newer than the latest release {latest}")
+          EOF
+          fi
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          if grep -qxF "$meta" <<<"$assets"; then
+            echo "::error::Release $tag already has $meta: publish under a new build number."
+            exit 1
+          fi
           python - "$exe" "$tag" "$EDITION" "$GITHUB_REPOSITORY" "$meta" <<'EOF'
           import hashlib, json, os, sys, datetime
           exe, tag, edition, repo, meta = sys.argv[1:]
@@ -312,4 +343,4 @@ jobs:
               --notes "Build $tag. Installed PCs update automatically." \
               || gh release view "$tag" >/dev/null
           fi
-          gh release upload "$tag" "$exe" "$msi" "$meta" "$meta.sig" --clobber
+          gh release upload "$tag" "$exe" "$msi" "$meta" "$meta.sig"

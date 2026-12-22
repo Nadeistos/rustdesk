@@ -37,22 +37,21 @@ pub(crate) fn channel() -> &'static str {
         .unwrap_or(DEFAULT_CHANNEL)
 }
 
-/// Version of a custom release tag: the RustDesk version the build is based on, then an
-/// optional build number, e.g. `1.5.3-2`. `get_version_number` leaves room for one digit:
-/// `1.5.3-10` would compare equal to `1.5.4`.
+/// Version of a custom release tag: the RustDesk version the build is based on, then the
+/// build number, e.g. `1.5.3-2`. `get_version_number` leaves room for one build digit and a
+/// two-digit patch: `1.5.3-10` would compare equal to `1.5.4`, `1.5.100` to `1.6.0`.
+/// The build number is required, so a tag of the old numbering (`1.5.301`, which would sort
+/// above every `1.5.3-N`) is never taken for an update.
 pub(crate) fn version_from_release_id(release_id: &str) -> Option<&str> {
-    let (base, build) = match release_id.split_once('-') {
-        Some((base, build)) => (base, Some(build)),
-        None => (release_id, None),
-    };
+    let (base, build) = release_id.split_once('-')?;
     let segments = base.split('.').collect::<Vec<_>>();
     let base_is_valid = segments.len() == 3
-        && segments.iter().all(|segment| {
+        && segments.iter().zip([999, 999, 99]).all(|(segment, max)| {
             !segment.is_empty()
                 && segment.bytes().all(|b| b.is_ascii_digit())
-                && segment.parse::<u16>().is_ok()
+                && segment.parse::<u16>().map_or(false, |n| n <= max)
         });
-    let build_is_valid = build.map_or(true, |build| matches!(build.as_bytes(), [b'1'..=b'9']));
+    let build_is_valid = matches!(build.as_bytes(), [b'1'..=b'9']);
     (base_is_valid && build_is_valid).then_some(release_id)
 }
 
@@ -98,12 +97,13 @@ mod tests {
 
     #[test]
     fn release_ids_carry_one_build_digit() {
-        for release_id in ["1.5.3", "1.5.3-1", "1.5.3-9", "1.10.0-2"] {
+        for release_id in ["1.5.3-1", "1.5.3-9", "1.10.0-2", "1.5.99-1"] {
             assert_eq!(version_from_release_id(release_id), Some(release_id));
         }
         for release_id in [
-            "1.5.3-0", "1.5.3-10", "1.5.3-", "1.5.3-a", "1.5.3-1-2", "1.5-1", "1.5.3.1",
-            "v1.5.3-1", "1.5.301x", "1..3-1", "1.5.70000-1", "",
+            "1.5.3", "1.5.301", "1.5.100-1", "1.5.3-0", "1.5.3-10", "1.5.3-", "1.5.3-a",
+            "1.5.3-1-2", "1.5-1", "1.5.3.1", "v1.5.3-1", "1.5.301x", "1..3-1", "1.5.70000-1",
+            "",
         ] {
             assert_eq!(version_from_release_id(release_id), None, "{release_id}");
         }
