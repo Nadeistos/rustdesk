@@ -9,12 +9,13 @@ on:
   workflow_dispatch:
     inputs:
       edition:
-        description: "client: account tab hidden; technicien: login and address book enabled"
+        description: "client: account tab hidden; technicien: login and address book enabled. Publishing needs both."
         type: choice
         options:
+          - both
           - client
           - technicien
-        default: client
+        default: both
       build:
         description: "Build number (1-9) on top of the RustDesk version: 1.5.3 + 2 gives 1.5.3-2. Raise it for every release."
         type: string
@@ -23,6 +24,9 @@ on:
         description: "Publish a release that installed PCs update to automatically"
         type: boolean
         default: false
+
+permissions:
+  contents: read
 
 env:
   LLVM_VERSION: "15.0.6"
@@ -34,6 +38,8 @@ env:
 jobs:
   check-secrets:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Check required secrets
         env:
@@ -51,6 +57,24 @@ jobs:
             exit 1
           fi
 
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      # Before the long builds: a wrong key or number would only show at the end, or on the PCs.
+      - name: Check the version and the keys
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_NUMBER: ${{ inputs.build }}
+          EDITION: ${{ inputs.edition }}
+          PUBLISH: ${{ inputs.publish }}
+          TECH_PUBLIC_KEY: ${{ secrets.TECH_PUBLIC_KEY }}
+          UPDATE_PUBLIC_KEY: ${{ secrets.UPDATE_PUBLIC_KEY }}
+          UPDATE_SIGNING_KEY: ${{ inputs.publish && secrets.UPDATE_SIGNING_KEY || '' }}
+        run: |
+          version=$(python3 .github/scripts/custom_release.py check)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   generate-bridge:
     needs: [check-secrets]
     uses: ./.github/workflows/bridge.yml
@@ -66,21 +90,22 @@ jobs:
       target_version: Windows10
 
   build-windows:
-    needs: [build-RustDeskTempTopMostWindow, generate-bridge]
+    needs: [check-secrets, build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: windows-2022
-    permissions:
-      contents: write
+    strategy:
+      matrix:
+        edition: ${{ fromJSON(inputs.edition == 'both' && '["client","technicien"]' || format('["{0}"]', inputs.edition)) }}
     env:
       UPDATE_REPO: ${{ github.repository }}
       UPDATE_PUBLIC_KEY: ${{ secrets.UPDATE_PUBLIC_KEY }}
-      UPDATE_CHANNEL: ${{ inputs.edition }}
+      UPDATE_CHANNEL: ${{ matrix.edition }}
       RENDEZVOUS_SERVER: ${{ secrets.RENDEZVOUS_SERVER }}
       RS_PUB_KEY: ${{ secrets.RS_PUB_KEY }}
       RELAY_SERVER: ${{ secrets.RELAY_SERVER }}
       API_SERVER: ${{ secrets.API_SERVER }}
       APP_NAME: ${{ secrets.APP_NAME }}
       TECH_PUBLIC_KEY: ${{ secrets.TECH_PUBLIC_KEY }}
-      DISABLE_ACCOUNT: ${{ inputs.edition == 'client' && 'Y' || '' }}
+      DISABLE_ACCOUNT: ${{ matrix.edition == 'client' && 'Y' || '' }}
       # Open source hbbs: lets a technician logged in to an account connect. Remove for a Pro server.
       SERVER_WITHOUT_KEY_EXCHANGE: "Y"
     steps:
@@ -96,29 +121,20 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Read version
+      - name: Set version
         shell: bash
         env:
-          BUILD_NUMBER: ${{ inputs.build }}
+          version: ${{ needs.check-secrets.outputs.version }}
         run: |
-          base=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          if ! [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Cargo.toml version '$base' is not a plain x.y.z version"
-            exit 1
-          fi
-          # One digit only: 1.5.3-10 would compare equal to 1.5.4.
-          if ! [[ "$BUILD_NUMBER" =~ ^[1-9]$ ]]; then
-            echo "::error::build must be a number from 1 to 9"
-            exit 1
-          fi
-          version="$base-$BUILD_NUMBER"
+          base="${version%-*}"
           sed -i "0,/^version = \"$base\"/s//version = \"$version\"/" Cargo.toml
           sed -i "/^name = \"rustdesk\"\r\?$/{n;s/^version = \"$base\"/version = \"$version\"/}" Cargo.lock
           grep -m1 '^version' Cargo.toml
           grep -A1 '^name = "rustdesk"' Cargo.lock
+          grep -q "^version = \"$version\"" Cargo.toml || { echo "::error::Cargo.toml version not updated"; exit 1; }
           grep -q "^version = \"$version\"" Cargo.lock || { echo "::error::Cargo.lock version not updated"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "OUT_NAME=${APP_NAME:-rustdesk}-${{ inputs.edition }}" >> "$GITHUB_ENV"
+          echo "OUT_NAME=${APP_NAME:-rustdesk}-${{ matrix.edition }}" >> "$GITHUB_ENV"
           echo "MSI_APP_NAME=${APP_NAME:-RustDesk}" >> "$GITHUB_ENV"
 
       - name: Restore bridge files
@@ -260,89 +276,32 @@ jobs:
           path: ./SignOutput
           if-no-files-found: error
 
+  publish:
+    if: ${{ inputs.publish }}
+    needs: [check-secrets, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: windows-custom-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Download both editions
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: "*-windows-${{ needs.check-secrets.outputs.version }}"
+          path: SignOutput
+          merge-multiple: true
+
       - name: Publish signed update release
-        if: ${{ inputs.publish }}
-        shell: bash
+        working-directory: SignOutput
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_NAME: ${{ secrets.APP_NAME }}
+          UPDATE_PUBLIC_KEY: ${{ secrets.UPDATE_PUBLIC_KEY }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-          EDITION: ${{ inputs.edition }}
-        run: |
-          set -euo pipefail
-          if [ -z "$UPDATE_SIGNING_KEY" ] || [ -z "$UPDATE_PUBLIC_KEY" ]; then
-            echo "::error::Set the UPDATE_SIGNING_KEY and UPDATE_PUBLIC_KEY secrets to publish."
-            exit 1
-          fi
-          cd SignOutput
-          tag="$VERSION"
-          exe="$OUT_NAME-$VERSION-x86_64.exe"
-          msi="$OUT_NAME-$VERSION-x86_64.msi"
-          meta="rustdesk-update-$EDITION.json"
-          # Installed PCs take any signed release newer than theirs: never publish below the
-          # latest release, nor over an edition already published under this number.
-          if ! latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1); then
-            if ! grep -q "HTTP 404" <<<"$latest"; then
-              echo "::error::Cannot read the latest release: $latest"
-              exit 1
-            fi
-            latest=""
-          fi
-          if [ -n "$latest" ] && [ "$latest" != "$tag" ]; then
-            python - "$tag" "$latest" <<'EOF'
-          import sys
-          def number(v):
-              # hbb_common::get_version_number
-              base, _, build = v.partition("-")
-              n = last = 0
-              for x in base.split("."):
-                  last = int(x) if x.isdigit() else 0
-                  n = n * 1000 + last
-              n += last * 9
-              return n + (int(build) if build.isdigit() else 0)
-          tag, latest = sys.argv[1:]
-          if number(tag) <= number(latest):
-              sys.exit(f"::error::{tag} is not newer than the latest release {latest}")
-          EOF
-          fi
-          assets=$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)
-          if grep -qxF "$meta" <<<"$assets"; then
-            echo "::error::Release $tag already has $meta: publish under a new build number."
-            exit 1
-          fi
-          python - "$exe" "$tag" "$EDITION" "$GITHUB_REPOSITORY" "$meta" <<'EOF'
-          import hashlib, json, os, sys, datetime
-          exe, tag, edition, repo, meta = sys.argv[1:]
-          data = open(exe, "rb").read()
-          metadata = {
-              "schema_version": 1,
-              "app": "rustdesk",
-              "package_id": edition,
-              "version": tag,
-              "release_id": tag,
-              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "signature_key_id": "custom-build-update",
-              "artifacts": [{
-                  "platform": "windows",
-                  "arch": "x86_64",
-                  "format": "exe",
-                  "url": f"https://github.com/{repo}/releases/download/{tag}/{exe}",
-                  "file_name": exe,
-                  "size": len(data),
-                  "sha256": hashlib.sha256(data).hexdigest(),
-              }],
-          }
-          open(meta, "wb").write(json.dumps(metadata, separators=(",", ":")).encode())
-          EOF
-          umask 077
-          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update-key.pem"
-          { printf 'RustDesk update metadata v1\n'; cat "$meta"; } > "$RUNNER_TEMP/signed.bin"
-          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/update-key.pem" -in "$RUNNER_TEMP/signed.bin" -out "$RUNNER_TEMP/sig.bin"
-          rm -f "$RUNNER_TEMP/update-key.pem"
-          printf '{"schema_version":1,"algorithm":"ed25519","key_id":"custom-build-update","signature":"%s"}' \
-            "$(base64 -w0 "$RUNNER_TEMP/sig.bin")" > "$meta.sig"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --latest --title "${APP_NAME:-RustDesk} $tag" \
-              --notes "Build $tag. Installed PCs update automatically." \
-              || gh release view "$tag" >/dev/null
-          fi
-          gh release upload "$tag" "$exe" "$msi" "$meta" "$meta.sig"
+          VERSION: ${{ needs.check-secrets.outputs.version }}
+        run: python3 ../.github/scripts/custom_release.py publish "$VERSION"
