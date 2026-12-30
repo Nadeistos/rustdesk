@@ -48,8 +48,12 @@ fn validate_install_app_name(app_name: &str) -> ResultType<()> {
     // rejects them because pgrep interprets a leading hyphen as an option.
     let valid_first =
         first.is_ascii_alphanumeric() || first == b'_' || (cfg!(windows) && first == b'-');
+    // Windows also takes a dot inside the name (`les-solutions.fr`): it is literal to cmd.exe.
+    // Not at the end, where Windows drops it from folder names.
+    let valid_dots = !app_name.contains('.') || (cfg!(windows) && !app_name.ends_with('.'));
     if !valid_first
-        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        || !valid_dots
+        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
     {
         let valid_prefix = if cfg!(windows) {
             "a letter, number, underscore, or hyphen"
@@ -256,12 +260,22 @@ mod tests {
         ] {
             assert!(validate_install_app_name(app_name).is_ok(), "{app_name}");
         }
-        for app_name in ["", "Rust.Desk", "Rust Desk", "RüstDesk", "RustDesk;touch"] {
+        for app_name in [
+            "",
+            ".RustDesk",
+            "RustDesk.",
+            "..",
+            "Rust Desk",
+            "RüstDesk",
+            "RustDesk;touch",
+        ] {
             assert!(validate_install_app_name(app_name).is_err(), "{app_name}");
         }
 
         #[cfg(windows)]
         assert!(validate_install_app_name("-RustDesk").is_ok());
+        #[cfg(windows)]
+        assert!(validate_install_app_name("les-solutions.fr").is_ok());
         #[cfg(target_os = "macos")]
         assert!(validate_install_app_name("-RustDesk").is_err());
     }
