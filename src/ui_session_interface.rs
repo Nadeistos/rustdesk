@@ -1977,7 +1977,13 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let (sender, mut receiver) = mpsc::unbounded_channel::<Data>();
     *handler.sender.write().unwrap() = Some(sender.clone());
-    let token = LocalConfig::get_option("access_token");
+    // The open source hbbs never answers the key exchange that a token makes the client wait
+    // for, and does not read the token: leave it out rather than time out or send it in clear.
+    let token = if option_env!("SERVER_WITHOUT_KEY_EXCHANGE") == Some("Y") {
+        String::new()
+    } else {
+        LocalConfig::get_option("access_token")
+    };
     let key = crate::get_key(false).await;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if handler.is_port_forward() {
