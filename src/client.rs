@@ -5002,6 +5002,10 @@ pub trait Interface: Send + Clone + 'static + Sized {
     }
 
     fn get_switch_code(&self) -> String {
+        // Nothing is lost: the peer checks the switch UUID itself, over the session.
+        if crate::common::server_without_key_exchange() {
+            return String::new();
+        }
         match self.get_lch().read().unwrap().switch_uuid.clone() {
             Some(u) if !u.is_empty() => {
                 use hbb_common::sodiumoxide::crypto::hash::sha256;

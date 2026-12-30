@@ -315,6 +315,8 @@ enum ConnAuditPrimaryAuth {
     TemporaryPassword = 2,
     PermanentPassword = 3,
     SwitchSides = 4,
+    // Custom builds only. Far from the values above, which upstream may extend.
+    TechnicianSignature = 100,
 }
 
 impl ConnAuditPrimaryAuth {
@@ -3041,7 +3043,9 @@ impl Connection {
                     && is_logon();
 
             if crate::technician::verify_login_signature(&lr.password, &self.hash) {
-                self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword);
+                // Not `PermanentPassword`: trusted devices would check the signature as a
+                // password hash and refuse the login before asking for the 2FA code.
+                self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TechnicianSignature);
                 if !self.begin_trusted_device().await {
                     return false;
                 }

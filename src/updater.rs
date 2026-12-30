@@ -154,12 +154,13 @@ fn start_auto_update_check() -> Sender<UpdateMsg> {
 
 fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
     std::thread::sleep(INITIAL_CHECK_DELAY);
+    let mut check_interval = DUR_ONE_DAY;
     if let Err(e) = check_update(false) {
         log::error!("Error checking for updates: {}", e);
+        check_interval = RETRY_INTERVAL;
     }
 
     let mut last_check_time = Instant::now();
-    let mut check_interval = DUR_ONE_DAY;
     loop {
         let recv_res = rx_msg.recv_timeout(check_interval);
         match &recv_res {
@@ -243,6 +244,9 @@ fn check_update(manually: bool) -> ResultType<()> {
                     Some(artifact.size),
                 )?;
             }
+        } else {
+            // An error, so that the next try comes after `RETRY_INTERVAL` and not a day later.
+            bail!("Update postponed: a remote session is active");
         }
     }
     Ok(())

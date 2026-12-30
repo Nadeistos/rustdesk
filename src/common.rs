@@ -2629,6 +2629,12 @@ pub fn get_dst_align_rgba() -> usize {
     1
 }
 
+/// Whether this build is made for an open source hbbs, which never answers the TCP key exchange
+/// and ignores account tokens and switch codes: sending one only makes connections time out.
+pub fn server_without_key_exchange() -> bool {
+    option_env!("SERVER_WITHOUT_KEY_EXCHANGE") == Some("Y")
+}
+
 // Server settings baked in at build time (RENDEZVOUS_SERVER, RS_PUB_KEY, RELAY_SERVER, API_SERVER).
 // Without RENDEZVOUS_SERVER the build behaves exactly like upstream.
 fn load_builtin_server_settings() {
