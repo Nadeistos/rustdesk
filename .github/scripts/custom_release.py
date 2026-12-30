@@ -199,8 +199,8 @@ def publish(tag):
     repo = os.environ["GITHUB_REPOSITORY"]
     app = os.environ.get("APP_NAME") or "rustdesk"
     public = update_public_key()
-    packages = {e: [f"{app}-{e}-{tag}-x86_64.{ext}" for ext in ("exe", "msi")] for e in EDITIONS}
-    for name in sum(packages.values(), []):
+    installers = {e: f"{app}-{e}-{tag}-x86_64.exe" for e in EDITIONS}
+    for name in installers.values():
         if not os.path.isfile(name) or os.path.getsize(name) == 0:
             fail(f"{name} is missing: nothing was published")
     # Again: another release may have come out during the builds.
@@ -209,8 +209,8 @@ def publish(tag):
     files = []
     with SigningKey() as key:
         key.check(public)
-        for edition, names in packages.items():
-            files += names + write_metadata(repo, tag, edition, names[0], key, public)
+        for edition, exe in installers.items():
+            files += [exe] + write_metadata(repo, tag, edition, exe, key, public)
 
     # Left by a run that stopped halfway. PCs never saw it.
     for release in releases(repo):
